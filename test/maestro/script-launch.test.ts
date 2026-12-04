@@ -69,7 +69,20 @@ async function withSettingsFixture<T>(
 interface FakeHerdr {
 	runCommands: string[];
 	processInfoCalls: number;
+	/** Process-info calls made before any launch was dispatched. */
+	processInfoCallsBeforeDispatch: number;
+	/** Readiness probes the fake shell ran, in dispatch order. */
+	probes: string[];
+	/** Probes the fake shell swallows, as a starting shell can swallow input. */
+	swallowProbes: number;
+	/** Whether the fake shell also swallows the launch command. */
+	swallowLaunch: boolean;
+	/** Whether a launch command was dispatched. */
+	dispatched: boolean;
 }
+
+/** A readiness probe: `echo <marker>` for a marker this module alone chooses. */
+const PROBE = /^echo (__PIR_[0-9a-f]+__)$/;
 
 /** Pane `process-info` for a Windows pane whose shell is `shellName`. */
 function windowsProcessInfo(shellName: string | undefined): string {
@@ -111,15 +124,57 @@ async function withFakeHerdr<T>(
 	const saved = { env: process.env.HERDR_ENV, path: process.env.PATH };
 	process.env.HERDR_ENV = "1";
 	process.env.PATH = `${dir}${windows ? win32.delimiter : delimiter}${saved.path ?? ""}`;
-	const herdr: FakeHerdr = { runCommands: [], processInfoCalls: 0 };
+	const herdr: FakeHerdr = {
+		runCommands: [],
+		processInfoCalls: 0,
+		processInfoCallsBeforeDispatch: 0,
+		probes: [],
+		swallowProbes: 0,
+		swallowLaunch: false,
+		dispatched: false,
+	};
+	/** What the fake pane's shell has run and drawn so far. */
+	const screen: string[] = [];
 	try {
 		return await __herdrTest__.withMockHerdrExec(
 			(args) => {
-				if (args[0] === "pane" && args[1] === "run")
-					herdr.runCommands.push(args[3]!);
+				if (args[0] === "pane" && args[1] === "run") {
+					const typed = args[3]!;
+					const probe = PROBE.exec(typed);
+					if (probe) {
+						herdr.probes.push(typed);
+						// The terminal echoes the typed line, as a real pane does. Only a
+						// shell that reads it also runs it, and a starting shell swallows
+						// input instead.
+						screen.push(typed);
+						if (herdr.swallowProbes > 0) herdr.swallowProbes--;
+						else screen.push(probe[1]!);
+						return "";
+					}
+					herdr.runCommands.push(typed);
+					if (herdr.swallowLaunch) return "";
+					herdr.dispatched = true;
+					// The terminal echoes what it is typed, as a real pane does.
+					screen.push(typed);
+					return "";
+				}
+				if (args[0] === "pane" && args[1] === "read") {
+					return ["$ prompt", ...screen].join("\n");
+				}
 				if (args[0] === "pane" && args[1] === "process-info") {
 					herdr.processInfoCalls++;
-					return processInfo();
+					if (!herdr.dispatched) herdr.processInfoCallsBeforeDispatch++;
+					const info = processInfo();
+					try {
+						const parsed = JSON.parse(info);
+						const pane = parsed?.result?.process_info;
+						// A dispatched launch owns the pane's foreground process group.
+						if (herdr.dispatched && pane)
+							pane.foreground_process_group_id = pane.shell_pid + 1;
+						return JSON.stringify(parsed);
+					} catch {
+						return info;
+					}
 				}
 				return "";
 			},
@@ -260,7 +315,9 @@ describe("runScriptInPane launch command", () => {
 					try {
 						await runScriptInPane("p1", "echo hi", { scriptPath, platform });
 						assert.deepEqual(herdr.runCommands, [`bash '${scriptPath}'`]);
-						assert.equal(herdr.processInfoCalls, 0);
+						// Shell detection never asks Herdr outside Windows; confirming that
+						// the launch took over the pane does, after the fact.
+						assert.equal(herdr.processInfoCallsBeforeDispatch, 0);
 					} finally {
 						rmSync(scriptPath, { force: true });
 					}
@@ -285,6 +342,75 @@ describe("runScriptInPane launch command", () => {
 						scriptPreamble: "",
 					});
 					assert.deepEqual(runCommands, [`& '${GIT_BASH}' '${scriptPath}'`]);
+				} finally {
+					rmSync(scriptPath, { force: true });
+				}
+			},
+		);
+	});
+});
+
+describe("runScriptInPane input readiness", () => {
+	it("proves the pane shell reads input before dispatching the launch", async () => {
+		await withFakeHerdr(
+			() => windowsProcessInfo("cmd.exe"),
+			async (herdr) => {
+				const scriptPath = tempScript("ready");
+				try {
+					await runScriptInPane("p1", "echo hi", {
+						scriptPath,
+						platform: "linux",
+					});
+					assert.equal(herdr.probes.length, 1);
+					assert.deepEqual(herdr.runCommands, [`bash '${scriptPath}'`]);
+					assert.equal(herdr.dispatched, true);
+				} finally {
+					rmSync(scriptPath, { force: true });
+				}
+			},
+		);
+	});
+
+	it("retries a probe the shell swallows, then dispatches once the shell answers", async () => {
+		await withFakeHerdr(
+			() => windowsProcessInfo("cmd.exe"),
+			async (herdr) => {
+				// A shell still running its startup files swallows input: the launch
+				// must wait for a probe it actually ran, not one it merely queued.
+				herdr.swallowProbes = 2;
+				const scriptPath = tempScript("swallow");
+				try {
+					await runScriptInPane("p1", "echo hi", {
+						scriptPath,
+						platform: "linux",
+					});
+					assert.equal(herdr.probes.length, 3);
+					assert.deepEqual(herdr.runCommands, [`bash '${scriptPath}'`]);
+				} finally {
+					rmSync(scriptPath, { force: true });
+				}
+			},
+		);
+	});
+	it("fails plainly when the launch never reaches the shell", async () => {
+		await withFakeHerdr(
+			() => windowsProcessInfo("cmd.exe"),
+			async (herdr) => {
+				// The shell answered the probe, then swallowed the launch: the pane
+				// must not be reported as started.
+				herdr.swallowLaunch = true;
+				const scriptPath = tempScript("swallowed");
+				try {
+					await assert.rejects(
+						() =>
+							runScriptInPane("p1", "echo hi", {
+								scriptPath,
+								platform: "linux",
+							}),
+						/did not start .*-swallowed\.sh/,
+					);
+					assert.equal(herdr.probes.length, 1);
+					assert.deepEqual(herdr.runCommands, [`bash '${scriptPath}'`]);
 				} finally {
 					rmSync(scriptPath, { force: true });
 				}
