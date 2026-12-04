@@ -139,6 +139,122 @@ async function detectPaneShell(paneId: PaneId): Promise<PaneShell | undefined> {
 	return classifyPaneShell(shell?.name ?? shell?.argv0);
 }
 
+/** How long a single probe command gets to render its marker before it is retried. */
+const PROBE_TIMEOUT_MS = 2_000;
+/** How long a pane may refuse input before its shell is declared unresponsive. */
+const PROBE_BUDGET_MS = 60_000;
+/** How long a dispatched launch gets to take over the pane's foreground. */
+const DISPATCH_CONFIRM_MS = 5_000;
+
+function sleep(ms: number): Promise<void> {
+	return new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)));
+}
+
+/** Sleep one poll interval, never past `until`. */
+function pollDelay(intervalMs: number, until: number): Promise<void> {
+	return sleep(Math.min(intervalMs, until - Date.now()));
+}
+
+/** Compare screens without whitespace so soft wrapping never hides a marker. */
+function squash(text: string): string {
+	return text.replace(/\s+/g, "");
+}
+
+/**
+ * A probe's own command line contains its marker, and a terminal may echo or
+ * redraw typed input, so seeing the marker somewhere proves nothing. Execution
+ * leaves the marker alone on a line, which the marker's own command line never
+ * does. The marker stays short so no pane width can wrap it.
+ */
+function markerExecuted(screen: string, marker: string): boolean {
+	return screen.split("\n").some((line) => line.trim() === marker);
+}
+
+async function readPaneScreen(paneId: PaneId): Promise<string> {
+	try {
+		return await readPaneAsync(paneId, 200);
+	} catch {
+		return "";
+	}
+}
+
+/** A pane that is gone never answers, so stop waiting for it. */
+async function paneIsGone(paneId: PaneId): Promise<boolean> {
+	const inspection = await inspectHerdrPane(paneId).catch(() => undefined);
+	return inspection?.kind === "missing";
+}
+
+/**
+ * Prove the pane's shell is reading input by running an idempotent echo and
+ * waiting for its marker to render. This is the authoritative check: `pane run`
+ * only acknowledges that text was queued, and a shell still running its startup
+ * files drops that text without a trace. A login shell whose first prompt waits
+ * on a nix-direnv evaluation stays unavailable for tens of seconds.
+ */
+async function confirmPaneInputLands(paneId: PaneId): Promise<void> {
+	const budgetEnd = Date.now() + PROBE_BUDGET_MS;
+	let marker = "";
+	while (Date.now() < budgetEnd) {
+		marker = `__PIR_${Math.random().toString(16).slice(2, 10)}__`;
+		await runInPane(paneId, `echo ${marker}`);
+		const until = Math.min(budgetEnd, Date.now() + PROBE_TIMEOUT_MS);
+		while (Date.now() < until) {
+			await pollDelay(50, until);
+			if (markerExecuted(await readPaneScreen(paneId), marker)) return;
+		}
+		if (await paneIsGone(paneId))
+			throw new Error(
+				`Herdr pane ${paneId} disappeared before it ran a command.`,
+			);
+	}
+	throw new Error(
+		`Herdr pane ${paneId} never ran a probe command: its shell is not reading input (${marker} never rendered).`,
+	);
+}
+
+/**
+ * `pane run` does not wait for the command to execute, so confirm the launch
+ * reached the shell: the launched bash replaces the pane's foreground process
+ * group, which the shell itself never does.
+ */
+async function confirmLaunchTookOver(
+	paneId: PaneId,
+	scriptPath: string,
+): Promise<void> {
+	const until = Date.now() + DISPATCH_CONFIRM_MS;
+	while (Date.now() < until) {
+		await pollDelay(100, until);
+		const info = await getHerdrPaneProcessInfoAsync(
+			paneId,
+			Math.max(1, until - Date.now()),
+		).catch(() => undefined);
+		if (
+			info?.shellPid != null &&
+			info.foregroundProcessGroupId !== info.shellPid
+		)
+			return;
+	}
+	// A launch visibly on screen is starting; do not call it lost.
+	if (squash(await readPaneScreen(paneId)).includes(squash(scriptPath))) return;
+	throw new Error(
+		`Herdr pane ${paneId} did not start ${scriptPath}: the command never reached the shell.`,
+	);
+}
+
+/**
+ * Type a launch script into a pane once, and only once, the shell there can
+ * accept input.
+ */
+async function dispatchScript(
+	paneId: PaneId,
+	launch: string,
+	scriptPath: string,
+): Promise<void> {
+	await confirmPaneInputLands(paneId);
+	await runInPane(paneId, launch);
+	await confirmLaunchTookOver(paneId, scriptPath);
+}
+
 export async function runScriptInPane(
 	paneId: PaneId,
 	command: string,
@@ -174,7 +290,7 @@ export async function runScriptInPane(
 	scriptLines.push(command);
 	writeFileSync(scriptPath, `${scriptLines.join("\n")}\n`, { mode: 0o755 });
 
-	await runInPane(paneId, launch);
+	await dispatchScript(paneId, launch, scriptPath);
 	return scriptPath;
 }
 

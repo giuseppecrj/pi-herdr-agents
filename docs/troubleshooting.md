@@ -88,6 +88,10 @@ with their existing timeouts.
 
 When a child Pi exits before its session starts, the result reads `Sub-agent exited with code N before its session started. Last output:` followed by the last lines the child printed (at most 12). The host masks values that look like keys or tokens. A common cause is an extension that fails to load, for example a malformed section in `config.json`; the output names the file and the key. Fix the cause and launch again. To check by hand, run `pi` in the same directory. Omitted `config.json` sections are not a cause: each one keeps its default ([Configuration file](configuration.md#configuration-file)).
 
+## A pane never starts the child
+
+A launch is typed into its pane only after the pane's shell has run a probe command, because a shell that is still executing its startup files silently discards input. A login shell whose first prompt waits on a slow hook, such as a `direnv` export that evaluates a flake, can take tens of seconds before it reads anything. If the pane never answers the probe, the launch fails with `Herdr pane <id> never ran a probe command: its shell is not reading input`; if the shell answers but the launch still does not take the pane over, it fails with `Herdr pane <id> did not start <script>: the command never reached the shell`. Both failures are immediate and leave the pane open, so the screen shows what the shell was doing. Fix the shell startup cost, or point Herdr at a lighter `default_shell`, and launch again. See [Supervision transport](configuration.md#supervision-transport).
+
 ## A child is stalled or makes no progress
 
 The widget shows `stalled` when pane inspection fails or the pane disappears without a completion record. Time alone never makes a run stalled. A no-progress advisory warns once per episode and never interrupts, kills, retries, or restarts a child. Interrupt the child with `subagent_interrupt`, end an ordinary run with `subagent_cancel`, or stop a persistent specialist with `subagent_stop`. See [In-progress status updates](tools.md#in-progress-status-updates) and [Supervision transport](configuration.md#supervision-transport).
