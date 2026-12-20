@@ -32,7 +32,9 @@ local Herdr Core terminals. Start Pi inside the selected Herdr environment. It i
 pack-neutral execution host: it ships no agent roles and no planning or review
 workflows. Roles and workflows come from project or global definitions and
 installed role packs. Children are real Pi processes. Legacy Herdr groups ordinary
-children in extension-owned `Agents` tabs by default.
+children in extension-owned group tabs by default. New tabs show the parent Pi
+PID and its explicit session name, if set. Reused tabs keep their existing
+labels; a tab label never grants ownership.
 
 `herdr.backend` defaults to `auto`: native `HC_TERMINAL_ID` context selects Core,
 otherwise legacy Herdr. Core supports ordinary launches, resume, persistent

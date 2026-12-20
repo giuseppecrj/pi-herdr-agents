@@ -277,6 +277,17 @@ writeFileSync(${JSON.stringify(report)}, JSON.stringify(result));
 		it("fills four panes before overflow, counts user panes, and reuses their tab after all children close", async () => {
 			const focus = getFocusedSurface(backend);
 			const baseline = panes(env.workspaceId);
+			const groupLabel = `Agents @${process.pid}`;
+			const tabs = (): Array<{ tab_id: string; label: string }> =>
+				JSON.parse(
+					execFileSync(
+						"herdr",
+						["tab", "list", "--workspace", env.workspaceId],
+						{
+							encoding: "utf8",
+						},
+					),
+				).result.tabs;
 			const userTab = JSON.parse(
 				execFileSync(
 					"herdr",
@@ -288,7 +299,7 @@ writeFileSync(${JSON.stringify(report)}, JSON.stringify(result));
 						"--cwd",
 						env.dir,
 						"--label",
-						"Agents",
+						groupLabel,
 						"--no-focus",
 					],
 					{ encoding: "utf8" },
@@ -311,6 +322,10 @@ writeFileSync(${JSON.stringify(report)}, JSON.stringify(result));
 				userTab.tab.tab_id,
 				"a matching display label never grants ownership",
 			);
+			const headers = new Map(tabs().map((tab) => [tab.tab_id, tab.label]));
+			assert.equal(headers.get(childTabs[0]), groupLabel);
+			assert.equal(headers.get(childTabs[4]), `Agents 2 @${process.pid}`);
+			execFileSync("herdr", ["tab", "rename", childTabs[0], "Keep my label"]);
 			assert.equal(getFocusedSurface(backend), focus);
 
 			await closePane(children[0].surface);
@@ -348,13 +363,8 @@ writeFileSync(${JSON.stringify(report)}, JSON.stringify(result));
 					userPane,
 				]),
 			);
-			const tabs = JSON.parse(
-				execFileSync("herdr", ["tab", "list", "--workspace", env.workspaceId], {
-					encoding: "utf8",
-				}),
-			).result.tabs;
 			assert.equal(
-				tabs.some((tab: { tab_id: string }) => tab.tab_id === childTabs[4]),
+				tabs().some((tab) => tab.tab_id === childTabs[4]),
 				false,
 				"empty owned tab disappears",
 			);
@@ -363,8 +373,11 @@ writeFileSync(${JSON.stringify(report)}, JSON.stringify(result));
 				panes(env.workspaceId).find((pane) => pane.pane_id === next.surface)
 					?.tab_id,
 				childTabs[0],
-				"the ID-owned Agents tab remains reusable with only a user pane",
+				"the ID-owned group remains reusable with only a user pane",
 			);
+			const reused = new Map(tabs().map((tab) => [tab.tab_id, tab.label]));
+			assert.equal(reused.get(childTabs[0]), "Keep my label");
+			assert.equal(reused.get(userTab.tab.tab_id), groupLabel);
 			await closePane(next.surface);
 			assert.deepEqual(
 				new Set(panes(env.workspaceId).map((pane) => pane.pane_id)),

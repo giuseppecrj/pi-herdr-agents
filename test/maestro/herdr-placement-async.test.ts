@@ -1,5 +1,6 @@
 import "../clean-host-env.ts";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import {
 	__herdrTest__,
@@ -22,7 +23,13 @@ function deferred() {
 	return { promise, resolve };
 }
 function driver() {
-	const panes: { pane_id: string; tab_id: string; workspace_id: string }[] = [];
+	const panes: {
+		pane_id: string;
+		tab_id: string;
+		workspace_id: string;
+		label?: string;
+	}[] = [];
+	const calls: string[][] = [];
 	let tabs = 0,
 		splits = 0;
 	let splitFailure = false,
@@ -34,6 +41,7 @@ function driver() {
 		timeout?: number,
 		mode?: string,
 	): Promise<string> => {
+		calls.push(args);
 		assert.equal(mode, "async");
 		assert.ok(timeout && timeout > 0 && Number.isFinite(timeout));
 		const op = args.slice(0, 2).join(" ");
@@ -77,6 +85,7 @@ function driver() {
 	};
 	return {
 		panes,
+		calls,
 		exec,
 		entered,
 		setGate: (value: Promise<void>) => {
@@ -109,8 +118,64 @@ test("deferred concurrent placement and a reloaded module share one inspect/crea
 		release.resolve();
 		await Promise.all([first, next, third]);
 		assert.deepEqual(d.counts(), { tabs: 2, splits: 1 });
+		assert.deepEqual(
+			d.calls
+				.filter(([cmd, sub]) => cmd === "tab" && sub === "create")
+				.map((args) => args[5]),
+			[`Agents @${process.pid}`, `Agents 2 @${process.pid}`],
+		);
 		for (const tab of new Set(d.panes.map((pane) => pane.tab_id)))
 			assert.ok(d.panes.filter((pane) => pane.tab_id === tab).length <= 2);
+	});
+});
+
+test("independent parent processes create different group headers in the same workspace", async () => {
+	const d = driver();
+	await __herdrTest__.withMockHerdrExec(d.exec, async () => {
+		await createHerdrGroupedSurface("scout", "/repo", 4, "right", {
+			parentSessionName: "AKA-169",
+		});
+		const label = d.calls.find(
+			([cmd, sub]) => cmd === "tab" && sub === "create",
+		)?.[5];
+		assert.equal(label, `AKA-169 · Agents @${process.pid}`);
+		const module = new URL(
+			"../../maestro/surfaces/herdr/herdr.ts",
+			import.meta.url,
+		);
+		const second = JSON.parse(
+			execFileSync(
+				process.execPath,
+				[
+					"--experimental-strip-types",
+					"--input-type=module",
+					"-e",
+					`
+import { __herdrTest__, createHerdrGroupedSurface } from ${JSON.stringify(module.href)};
+const json = (result) => JSON.stringify({result});
+let label;
+await __herdrTest__.withMockHerdrExec((args) => {
+  switch (args.slice(0, 2).join(" ")) {
+    case "pane current": return json({pane: {pane_id: "parent", tab_id: "parent-tab", workspace_id: "w"}});
+    case "workspace list": return json({type: "workspace_list", workspaces: []});
+    case "pane list": return json({type: "pane_list", panes: JSON.parse(process.argv[1])});
+    case "tab create":
+      label = args[5];
+      return json({tab: {tab_id: "t2"}, root_pane: {pane_id: "p1"}});
+    case "pane rename": return "{}";
+    default: throw new Error("Unexpected Herdr call: " + args.join(" "));
+  }
+}, () => createHerdrGroupedSurface("reviewer", "/repo", 4, "right", {parentSessionName: "AKA-169"}));
+console.log(JSON.stringify({pid: process.pid, label}));
+`,
+					"--",
+					JSON.stringify(d.panes.map((pane) => ({ ...pane, label }))),
+				],
+				{ encoding: "utf8", timeout: 10_000 },
+			),
+		);
+		assert.equal(second.label, `AKA-169 · Agents @${second.pid}`);
+		assert.notEqual(label, second.label);
 	});
 });
 
@@ -145,6 +210,68 @@ test("unknown new tabs are never adopted by label or closed, even if they appear
 		await createHerdrGroupedSurface("two", "/repo", 4, "right");
 		assert.deepEqual(d.counts(), { tabs: 2, splits: 0 });
 		assert.equal(d.panes.length, 2);
+	});
+});
+
+test("manual headers survive reuse and only the new tab gets a creation label", async () => {
+	const d = driver();
+	await __herdrTest__.withMockHerdrExec(d.exec, async () => {
+		// A manually named, unrelated tab already has the exact would-be label.
+		const label = `AKA-169 · Agents @${process.pid}`;
+		d.panes.push({
+			pane_id: "unrelated-shell",
+			tab_id: "user-tab",
+			workspace_id: "w",
+			label,
+		});
+		const first = await createHerdrGroupedSurface(
+			"scout",
+			"/repo",
+			4,
+			"right",
+			{
+				parentSessionName: " AKA-169\n\u202E ",
+			},
+		);
+		await closeHerdrSurface(first);
+		const index = d.panes.findIndex((pane) => pane.pane_id === first);
+		assert.notEqual(index, -1);
+		d.panes.splice(index, 1, {
+			pane_id: "user-shell",
+			tab_id: "t1",
+			workspace_id: "w",
+			label: "Keep my label",
+		});
+		await createHerdrGroupedSurface("reviewer", "/repo", 4, "right", {
+			parentSessionName: "Different assignment",
+		});
+		assert.deepEqual(d.counts(), { tabs: 1, splits: 1 });
+		assert.deepEqual(
+			d.calls.filter(([cmd]) => cmd === "tab"),
+			[
+				[
+					"tab",
+					"create",
+					"--workspace",
+					"w",
+					"--label",
+					label,
+					"--cwd",
+					"/repo",
+					"--no-focus",
+				],
+			],
+		);
+		assert.deepEqual(
+			d.calls
+				.find(([cmd, sub]) => cmd === "pane" && sub === "split")
+				?.slice(0, 3),
+			["pane", "split", "user-shell"],
+		);
+		assert.deepEqual(
+			d.calls.filter(([cmd, sub]) => cmd === "pane" && sub === "close"),
+			[["pane", "close", first]],
+		);
 	});
 });
 
@@ -251,7 +378,8 @@ test("retained worktree roots count toward capacity and never close automaticall
 		(args, timeout, mode) => {
 			if (args[0] === "worktree" && args[1] === "list")
 				return json({ type: "worktree_list", worktrees: [] });
-			if (args[0] === "worktree" && args[1] === "create")
+			if (args[0] === "worktree" && args[1] === "create") {
+				assert.deepEqual(args.slice(-3), ["--label", "writer", "--no-focus"]);
 				return json({
 					type: "worktree_created",
 					worktree: { path: "/repo", branch: "b" },
@@ -259,7 +387,7 @@ test("retained worktree roots count toward capacity and never close automaticall
 					root_pane: { pane_id: "root" },
 					tab: { tab_id: "root-tab" },
 				});
-			assert.notEqual(args.slice(0, 2).join(" "), "pane close");
+			}
 			return d.exec(args, timeout, mode);
 		},
 		async () => {
@@ -269,6 +397,20 @@ test("retained worktree roots count toward capacity and never close automaticall
 			await closeHerdrSurface("root");
 			assert.deepEqual(d.counts(), { tabs: 1, splits: 1 });
 		},
+	);
+	assert.deepEqual(
+		d.calls
+			.find(([cmd, sub]) => cmd === "pane" && sub === "split")
+			?.slice(0, 3),
+		["pane", "split", "root"],
+	);
+	assert.equal(
+		d.calls.some(
+			([cmd, sub]) =>
+				(cmd === "tab" && sub === "rename") ||
+				(cmd === "pane" && sub === "close"),
+		),
+		false,
 	);
 });
 

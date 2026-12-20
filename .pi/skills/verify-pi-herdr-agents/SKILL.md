@@ -108,7 +108,7 @@ Every command targets the current run (the `current` file in the private state d
 ```bash
 $L prompt launch [id]      # types a deterministic prompt into the parent Pi and presses Enter
 $L read 120                # parent pane, recent output
-$L panes                   # lab pane list (JSON); a child appears in an "Agents" tab
+$L panes                   # lab pane list (JSON); a child appears in a parent-labeled group tab
 $L pane-read <pane> 80     # any lab pane, e.g. a running child
 $L send "/worktree list"   # literal text + Enter: slash commands or free prompts
 ```

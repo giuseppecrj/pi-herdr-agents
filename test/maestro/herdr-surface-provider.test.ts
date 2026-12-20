@@ -121,7 +121,7 @@ describe("HerdrSurfaceProvider", () => {
 				"--workspace",
 				"workspace-1",
 				"--label",
-				"Agents",
+				`Agents @${process.pid}`,
 				"--cwd",
 				"/repo",
 				"--no-focus",
@@ -169,7 +169,10 @@ describe("HerdrSurfaceProvider", () => {
 				return json({ ok: true });
 			},
 			async () => {
-				const provider = new HerdrSurfaceProvider({ paneConfig });
+				const provider = new HerdrSurfaceProvider({
+					paneConfig,
+					parentSessionName: "parent assignment",
+				});
 				assert.equal(
 					await provider.createSurface({
 						name: "legacy-tab",

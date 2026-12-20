@@ -5,7 +5,7 @@ A parent calls `subagent` and gets an acknowledgement after provisioning and com
 ## Sub-features
 
 - `launch-ack`: after acquisition and command dispatch, `subagent` returns `Sub-agent "<name>" launched and is now running in the background`. An uncertain launch instead carries `status: "uncertain"` and retains the acquired owner under supervision; do not blindly retry. See [Launch deadlines and uncertainty](../../../../docs/tools.md#launch-deadlines-and-uncertainty).
-- `launch-pane`: the child gets a pane in an extension-owned `Agents` tab of the caller's workspace.
+- `launch-pane`: the child gets a pane in an extension-owned group tab of the caller's workspace.
 - `deliver-envelope`: exactly one `subagent_result`. The child text is inside the envelope; the head line `Sub-agent "<name>" completed (...)`, the session reference and `Parent action: ...` are outside it.
 - `deliver-continue`: the parent produces an assistant turn after the delivery, with no extra user message.
 - `release-pane`: the child pane is gone after delivery; the child session file stays.
