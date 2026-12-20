@@ -150,8 +150,6 @@ function scriptedHerdr(queues: Record<string, string[]>) {
 			calls.push(args);
 			timeouts.push(timeout);
 			modes.push(mode);
-			if (args[0] === "tab" && args[1] === "rename")
-				return json({ type: "ok" });
 			const key = `${args[0]} ${args[1]}`;
 			const queue = queues[key];
 			const next = queue?.shift();

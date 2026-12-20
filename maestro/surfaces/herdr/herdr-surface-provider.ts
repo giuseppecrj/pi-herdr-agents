@@ -41,18 +41,22 @@ import { runScriptInPane, terminalSetupHint } from "./terminal.ts";
 export class HerdrSurfaceProvider implements SurfaceProvider {
 	readonly name = "herdr";
 	readonly #paneConfig: PaneConfig;
+	readonly #parentSessionName: string | undefined;
 
 	readonly #resolveScriptShell: ScriptShellResolver | undefined;
 	readonly #platform: NodeJS.Platform | undefined;
 
 	constructor(options: {
 		paneConfig: PaneConfig;
+		/** Display only: the launching Pi parent's explicit session name. */
+		parentSessionName?: string;
 		/** Absolute bash path for launch scripts on Windows. */
 		resolveScriptShell?: ScriptShellResolver;
 		/** Defaults to the host platform; injected by tests. */
 		platform?: NodeJS.Platform;
 	}) {
 		this.#paneConfig = options.paneConfig;
+		this.#parentSessionName = options.parentSessionName;
 		this.#resolveScriptShell = options.resolveScriptShell;
 		this.#platform = options.platform;
 	}
@@ -69,7 +73,7 @@ export class HerdrSurfaceProvider implements SurfaceProvider {
 				opts.cwd,
 				this.#paneConfig.maxPerTab,
 				this.#paneConfig.direction,
-				opts,
+				{ signal: opts.signal, parentSessionName: this.#parentSessionName },
 			);
 		}
 		if (placement.kind === "split") {

@@ -383,12 +383,25 @@ async function placementPanes(timeout?: number): Promise<
 	return panes;
 }
 
+function agentsTabLabel(count: number, parentSessionName?: string): string {
+	// Ownership is process-local, even if two parents open the same Pi session.
+	const group = `${count === 0 ? "Agents" : `Agents ${count + 1}`} @${process.pid}`;
+	if (!parentSessionName) return group;
+	const name = Array.from(
+		parentSessionName.replace(/[\s\p{Cc}\p{Bidi_Control}]+/gu, " ").trim(),
+	);
+	if (name.length === 0) return group;
+	const display =
+		name.length > 40 ? `${name.slice(0, 39).join("")}…` : name.join("");
+	return `${group}: ${display}`;
+}
+
 export async function createHerdrGroupedSurface(
 	name: string,
 	cwd: string,
 	maxPerTab: number,
 	direction: "right" | "down",
-	control?: AcquisitionControl,
+	control?: AcquisitionControl & { parentSessionName?: string },
 ): Promise<string> {
 	const deadline = Deadline.after(HERDR_PLACEMENT_TIMEOUT_MS);
 	const acquired = await withPlacement(deadline, control?.signal, async () => {
@@ -467,9 +480,12 @@ export async function createHerdrGroupedSurface(
 			const count = [...agentsTabs.values()].filter(
 				(tab) => tab.workspaceId === workspaceId,
 			).length;
-			const label = count === 0 ? "Agents" : `Agents ${count + 1}`;
 			const created = await mutate(
-				buildTabCreateArgs(label, cwd, workspaceId),
+				buildTabCreateArgs(
+					agentsTabLabel(count, control?.parentSessionName),
+					cwd,
+					workspaceId,
+				),
 				deadline,
 				{ kind: "surface-create", placement: "tab", workspaceId },
 				(output) => ({
@@ -612,9 +628,10 @@ async function retainWorktreeTab(
 	deadline: Deadline,
 ): Promise<void> {
 	// Protect the root before the first await, independently of optional grouping.
+	// Worktree creation labels the workspace, not its tab. Don't rename the tab.
 	placement.retained.add(worktree.paneId);
 	try {
-		const tabId = await withPlacement(deadline, undefined, async () => {
+		await withPlacement(deadline, undefined, async () => {
 			const returned = parseHerdrJson(output)?.result?.tab?.tab_id;
 			const id =
 				isString(returned) && returned
@@ -633,18 +650,7 @@ async function retainWorktreeTab(
 				owned.retainedPaneId = worktree.paneId;
 				agentsTabs.set(id, owned);
 			}
-			return id;
 		});
-		if (tabId) {
-			try {
-				await herdrExecAsync(
-					["tab", "rename", tabId, "Agents"],
-					deadline.cappedAt(HERDR_COSMETIC_TIMEOUT_MS).remainingMs(),
-				);
-			} catch {
-				/* cosmetic */
-			}
-		}
 	} catch (error) {
 		diagnostics.push(
 			`Retained worktree grouping unavailable: ${String(error)}`,

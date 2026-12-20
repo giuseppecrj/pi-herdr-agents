@@ -45,9 +45,11 @@ export function createHerdrProvider(
  */
 export function createLaunchSurfaceProvider(
 	snapshot: PiLaunchSnapshot,
+	parentSessionName?: string,
 ): HerdrSurfaceProvider {
 	return new HerdrSurfaceProvider({
 		paneConfig: snapshot.paneConfig,
+		parentSessionName,
 		resolveScriptShell: createPiScriptShellResolver(
 			snapshot.scriptShell ?? {
 				cwd: snapshot.parent.cwd,
