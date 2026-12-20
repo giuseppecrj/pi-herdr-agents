@@ -393,7 +393,7 @@ function agentsTabLabel(count: number, parentSessionName?: string): string {
 	if (name.length === 0) return group;
 	const display =
 		name.length > 40 ? `${name.slice(0, 39).join("")}…` : name.join("");
-	return `${group}: ${display}`;
+	return `${display} · ${group}`;
 }
 
 export async function createHerdrGroupedSurface(

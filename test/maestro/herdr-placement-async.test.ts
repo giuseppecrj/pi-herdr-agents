@@ -138,7 +138,7 @@ test("independent parent processes create different group headers in the same wo
 		const label = d.calls.find(
 			([cmd, sub]) => cmd === "tab" && sub === "create",
 		)?.[5];
-		assert.equal(label, `Agents @${process.pid}: AKA-169`);
+		assert.equal(label, `AKA-169 · Agents @${process.pid}`);
 		const module = new URL(
 			"../../maestro/surfaces/herdr/herdr.ts",
 			import.meta.url,
@@ -174,7 +174,7 @@ console.log(JSON.stringify({pid: process.pid, label}));
 				{ encoding: "utf8", timeout: 10_000 },
 			),
 		);
-		assert.equal(second.label, `Agents @${second.pid}: AKA-169`);
+		assert.equal(second.label, `AKA-169 · Agents @${second.pid}`);
 		assert.notEqual(label, second.label);
 	});
 });
@@ -217,7 +217,7 @@ test("manual headers survive reuse and only the new tab gets a creation label", 
 	const d = driver();
 	await __herdrTest__.withMockHerdrExec(d.exec, async () => {
 		// A manually named, unrelated tab already has the exact would-be label.
-		const label = `Agents @${process.pid}: AKA-169`;
+		const label = `AKA-169 · Agents @${process.pid}`;
 		d.panes.push({
 			pane_id: "unrelated-shell",
 			tab_id: "user-tab",

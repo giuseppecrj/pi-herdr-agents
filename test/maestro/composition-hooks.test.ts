@@ -174,9 +174,9 @@ test("new grouped tabs read the resumed Pi parent's session name across reload",
 		);
 		assert.deepEqual(errors, []);
 		assert.deepEqual(labels, [
-			`Agents @${process.pid}: AKA-169`,
-			`Agents @${process.pid}: AKA-169`,
-			`Agents @${process.pid}: ${"🛠".repeat(39)}…`,
+			`AKA-169 · Agents @${process.pid}`,
+			`AKA-169 · Agents @${process.pid}`,
+			`${"🛠".repeat(39)}… · Agents @${process.pid}`,
 			`Agents @${process.pid}`,
 		]);
 	} finally {
